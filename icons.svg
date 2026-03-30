@@ -1,0 +1,647 @@
+// ============================================================
+// GESTIÓN eCOMMERCE FERROLAN — Apps Script FINAL
+// ============================================================
+// Copiar y pegar TODO. Borrar lo anterior.
+// Implementar → Nueva implementación → App web
+//
+// DIAS: No usa fórmulas en el Sheet. Se calcula server-side
+// en sheetToObjects() comparando fecha últ. actualización con hoy.
+// La columna K (Colecciones) e I (Productos) quedan vacías.
+// ============================================================
+
+const HOJAS = {
+  CONFIG: 'Configuración',
+  COLECCIONES: 'Codificación Colecciones',
+  PRODUCTOS: 'Codificación Productos',
+  BAJAS: 'Bajas',
+  OTRAS_TAREAS: 'Otras Tareas',
+  INCIDENCIAS: 'Incidencias',
+  CHANGELOG: 'Changelog',
+  MAESTRAS: 'Tareas Maestras',
+  LOG: 'Log de Mantenimiento',
+  ARCHIVO: 'Archivo'
+};
+
+const CC = { ID:1,FABRICANTE:2,COLECCION:3,ID_COL:4,TIPO:5,RESPONSABLE:6,ESTADO:7,F_ASIG:8,F_ULT:9,F_LIMITE:10,DIAS:11,PRIORIDAD:12,NOTAS:13,COMENTARIOS:14,TOTAL:14 };
+const CP = { ID:1,FABRICANTE:2,PRODUCTO:3,RESPONSABLE:4,ESTADO:5,F_ASIG:6,F_ULT:7,F_LIMITE:8,DIAS:9,PRIORIDAD:10,NOTAS:11,COMENTARIOS:12,TOTAL:12 };
+const BA = { ID:1,TIPO:2,FABRICANTE:3,REFERENCIA:4,MOTIVO:5,SOLICITADO:6,RESPONSABLE:7,ESTADO:8,F_SOLIC:9,F_EJEC:10,NOTAS:11,TOTAL:11 };
+const OT = { ID:1,TAREA:2,DESC:3,SOLICITADO:4,RESPONSABLE:5,ESTADO:6,PRIORIDAD:7,F_CREACION:8,F_LIMITE:9,NOTAS:10,TOTAL:10 };
+const IN = { ID:1,INCIDENCIA:2,DESC:3,AREA:4,DETECTADO:5,RESPONSABLE:6,ESTADO:7,PRIORIDAD:8,F_DETECCION:9,F_RESOLUCION:10,NOTAS:11,TOTAL:11 };
+const LM = { ID:1,ID_TAREA:2,NOMBRE:3,CATEGORIA:4,PERIODO:5,RESPONSABLE:6,ESTADO:7,F_COMP:8,DIAS:9,NOTAS:10 };
+const TM = { ID:1,NOMBRE:2,DESC:3,CATEGORIA:4,PERIODICIDAD:5,RESPONSABLE:6,ACTIVA:7,TIEMPO:8 };
+const CL = { FECHA:1,QUIEN:2,HOJA:3,ACCION:4,DETALLE:5 };
+
+const ESTADOS_COD = ['Pendiente','Codificado ERP','Pendiente documentación','Subido web','Completado'];
+
+
+// ============================================================
+// AUXILIARES
+// ============================================================
+
+function getHoja(n) { return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(n); }
+
+function fechaLimpia() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function calcularDias(fecha) {
+  if (!fecha || !(fecha instanceof Date)) return 0;
+  const hoy = new Date(); hoy.setHours(0,0,0,0);
+  const f = new Date(fecha); f.setHours(0,0,0,0);
+  return Math.floor((hoy.getTime() - f.getTime()) / 86400000);
+}
+
+function getParametro(nombre) {
+  const d = getHoja(HOJAS.CONFIG).getRange('K3:L8').getValues();
+  for (const f of d) { if (f[0] === nombre) return f[1]; }
+  return null;
+}
+
+function getEquipoActivo() {
+  return getHoja(HOJAS.CONFIG).getRange('A3:D50').getValues()
+    .filter(f => f[0] && f[3] === 'Sí')
+    .map(f => ({ nombre: f[0], email: f[1], rol: f[2] }));
+}
+
+function getEmailByNombre(nombre) {
+  const p = getEquipoActivo().find(e => e.nombre === nombre);
+  return p ? p.email : null;
+}
+
+function esLaborable(f) { const d = f.getDay(); return d >= 1 && d <= 5; }
+
+function formatFecha(f) {
+  return f.getDate().toString().padStart(2,'0') + '/' + (f.getMonth()+1).toString().padStart(2,'0') + '/' + f.getFullYear();
+}
+
+function formatFechaHora(f) {
+  return formatFecha(f) + ' ' + f.getHours().toString().padStart(2,'0') + ':' + f.getMinutes().toString().padStart(2,'0');
+}
+
+function etiquetaPeriodo(periodicidad, fecha) {
+  const meses = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+  switch (periodicidad) {
+    case 'Diaria': return formatFecha(fecha);
+    case 'Semanal': case 'Quincenal': {
+      const d = new Date(Date.UTC(fecha.getFullYear(), fecha.getMonth(), fecha.getDate()));
+      const dn = d.getUTCDay() || 7;
+      d.setUTCDate(d.getUTCDate() + 4 - dn);
+      const ys = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+      const wn = Math.ceil((((d - ys) / 86400000) + 1) / 7);
+      return `Sem ${wn} - ${meses[fecha.getMonth()]} ${fecha.getFullYear()}`;
+    }
+    case 'Mensual': return `${meses[fecha.getMonth()]} ${fecha.getFullYear()}`;
+    default: return formatFecha(fecha);
+  }
+}
+
+function enviarEmail(to, subject, htmlBody) {
+  try { MailApp.sendEmail({ to, subject, htmlBody }); }
+  catch (e) { console.error('Email error:', e); }
+}
+
+
+// ============================================================
+// CHANGELOG
+// ============================================================
+
+function registrarCambio(quien, hoja, accion, detalle) {
+  const ws = getHoja(HOJAS.CHANGELOG);
+  if (!ws) return;
+  const fila = ws.getLastRow() + 1;
+  ws.getRange(fila, CL.FECHA).setValue(formatFechaHora(new Date()));
+  ws.getRange(fila, CL.QUIEN).setValue(quien);
+  ws.getRange(fila, CL.HOJA).setValue(hoja);
+  ws.getRange(fila, CL.ACCION).setValue(accion);
+  ws.getRange(fila, CL.DETALLE).setValue(detalle);
+}
+
+function getUsuarioActual() {
+  try {
+    const email = Session.getActiveUser().getEmail();
+    const equipo = getEquipoActivo();
+    const persona = equipo.find(p => p.email === email);
+    return persona ? persona.nombre : email || 'Sistema';
+  } catch (e) { return 'Sistema'; }
+}
+
+
+// ============================================================
+// FUNCIÓN 1: onEditHandler
+// ============================================================
+
+function onEditHandler(e) {
+  const hoja = e.source.getActiveSheet();
+  const nombre = hoja.getName();
+  const fila = e.range.getRow();
+  const col = e.range.getColumn();
+  if (fila < 2) return;
+  const usuario = getUsuarioActual();
+  const hoy = fechaLimpia();
+
+  if (nombre === HOJAS.COLECCIONES) {
+    if (col === CC.RESPONSABLE) {
+      const ant = e.oldValue, nuevo = e.range.getValue();
+      if ((!ant || ant === '') && nuevo && nuevo !== '') {
+        hoja.getRange(fila, CC.F_ASIG).setValue(hoy);
+        const fab = hoja.getRange(fila, CC.FABRICANTE).getValue();
+        const col_name = hoja.getRange(fila, CC.COLECCION).getValue();
+        const prio = hoja.getRange(fila, CC.PRIORIDAD).getValue();
+        const email = getEmailByNombre(nuevo);
+        if (email) {
+          const url = getParametro('URL de la app') || '';
+          enviarEmail(email, '📦 Colección asignada: ' + fab + ' — ' + (col_name || ''),
+            '<div style="font-family:Arial;max-width:600px;"><h2 style="color:#1F2937;">Colección asignada</h2><p><b>' + fab + '</b> — ' + (col_name || '(sin nombre)') + '</p><p>Prioridad: ' + (prio || '—') + '</p><p><a href="' + url + '" style="background:#C40731;color:white;padding:10px 20px;text-decoration:none;border-radius:6px;">Abrir app</a></p></div>');
+        }
+        registrarCambio(usuario, 'Cod. Colecciones', 'Asignación', hoja.getRange(fila, CC.ID).getValue() + ': asignado a ' + nuevo);
+      }
+    }
+    if (col === CC.ESTADO) {
+      hoja.getRange(fila, CC.F_ULT).setValue(hoy);
+      registrarCambio(usuario, 'Cod. Colecciones', 'Estado cambiado', hoja.getRange(fila, CC.ID).getValue() + ': → ' + e.range.getValue());
+    }
+  }
+
+  if (nombre === HOJAS.PRODUCTOS) {
+    if (col === CP.RESPONSABLE) {
+      const ant = e.oldValue, nuevo = e.range.getValue();
+      if ((!ant || ant === '') && nuevo && nuevo !== '') {
+        hoja.getRange(fila, CP.F_ASIG).setValue(hoy);
+        registrarCambio(usuario, 'Cod. Productos', 'Asignación', hoja.getRange(fila, CP.ID).getValue() + ': asignado a ' + nuevo);
+      }
+    }
+    if (col === CP.ESTADO) {
+      hoja.getRange(fila, CP.F_ULT).setValue(hoy);
+      registrarCambio(usuario, 'Cod. Productos', 'Estado cambiado', hoja.getRange(fila, CP.ID).getValue() + ': → ' + e.range.getValue());
+    }
+  }
+
+  if (nombre === HOJAS.BAJAS) {
+    if (col === BA.ESTADO && e.range.getValue() === 'Ejecutada') {
+      hoja.getRange(fila, BA.F_EJEC).setValue(hoy);
+      registrarCambio(usuario, 'Bajas', 'Baja ejecutada', hoja.getRange(fila, BA.ID).getValue() + ': ' + hoja.getRange(fila, BA.REFERENCIA).getValue());
+    }
+  }
+
+  if (nombre === HOJAS.OTRAS_TAREAS && col === OT.ESTADO) {
+    registrarCambio(usuario, 'Otras Tareas', 'Estado cambiado', hoja.getRange(fila, OT.ID).getValue() + ': → ' + e.range.getValue());
+  }
+
+  if (nombre === HOJAS.INCIDENCIAS && col === IN.ESTADO) {
+    if (e.range.getValue() === 'Resuelta') hoja.getRange(fila, IN.F_RESOLUCION).setValue(hoy);
+    registrarCambio(usuario, 'Incidencias', 'Estado cambiado', hoja.getRange(fila, IN.ID).getValue() + ': → ' + e.range.getValue());
+  }
+
+  if (nombre === HOJAS.LOG && col === LM.ESTADO && e.range.getValue() === 'Completada') {
+    hoja.getRange(fila, LM.F_COMP).setValue(hoy);
+    registrarCambio(usuario, 'Mantenimiento', 'Tarea completada', hoja.getRange(fila, LM.ID).getValue() + ': ' + hoja.getRange(fila, LM.NOMBRE).getValue());
+  }
+}
+
+
+// ============================================================
+// FUNCIÓN 2: generarTareasDelPeriodo
+// ============================================================
+
+function generarTareasDelPeriodo() {
+  const hoy = new Date();
+  if (!esLaborable(hoy)) return;
+  const hM = getHoja(HOJAS.MAESTRAS), hL = getHoja(HOJAS.LOG);
+  const ultM = hM.getLastRow();
+  if (ultM < 2) return;
+  const maestras = hM.getRange(2, 1, ultM - 1, 8).getValues().filter(f => f[TM.ACTIVA-1] === 'Sí' && f[0] !== '');
+  const ultL = hL.getLastRow();
+  let logExist = [];
+  if (ultL >= 2) logExist = hL.getRange(2, 1, ultL - 1, 10).getValues();
+  const diaSem = hoy.getDay(), diaM = hoy.getDate();
+  const nuevas = [];
+
+  for (const t of maestras) {
+    const id = t[TM.ID-1], per = t[TM.PERIODICIDAD-1];
+    let generar = false, etiq = '';
+    switch (per) {
+      case 'Diaria': generar = true; etiq = etiquetaPeriodo('Diaria', hoy); break;
+      case 'Semanal': generar = diaSem === 1; etiq = etiquetaPeriodo('Semanal', hoy); break;
+      case 'Quincenal':
+        if (diaSem === 1) {
+          const prev = logExist.filter(f => f[LM.ID_TAREA-1] === id).sort((a,b) => String(b[0]).localeCompare(String(a[0])));
+          if (!prev.length) { generar = true; } else {
+            const m = String(prev[0][LM.PERIODO-1]).match(/Sem (\d+)/);
+            if (m) { const d = new Date(Date.UTC(hoy.getFullYear(), hoy.getMonth(), hoy.getDate())); const dn = d.getUTCDay() || 7; d.setUTCDate(d.getUTCDate() + 4 - dn); const ys = new Date(Date.UTC(d.getUTCFullYear(), 0, 1)); generar = (Math.ceil((((d - ys) / 86400000) + 1) / 7) - parseInt(m[1])) >= 2; } else generar = true;
+          }
+          etiq = etiquetaPeriodo('Quincenal', hoy);
+        }
+        break;
+      case 'Mensual':
+        if (diaM === 1) generar = true;
+        else if (diaM <= 3 && !esLaborable(new Date(hoy.getFullYear(), hoy.getMonth(), 1))) generar = true;
+        etiq = etiquetaPeriodo('Mensual', hoy);
+        break;
+    }
+    if (!generar) continue;
+    if (logExist.some(f => f[LM.ID_TAREA-1] === id && f[LM.PERIODO-1] === etiq)) continue;
+    nuevas.push(['', id, t[TM.NOMBRE-1], t[TM.CATEGORIA-1], etiq, t[TM.RESPONSABLE-1], 'Pendiente', '', '', '']);
+  }
+
+  if (!nuevas.length) return;
+  let ultimo = 0;
+  if (ultL >= 2) { for (const id of hL.getRange(2, 1, ultL - 1, 1).getValues().flat()) { const n = parseInt(String(id).replace('LOG-', '')); if (!isNaN(n) && n > ultimo) ultimo = n; } }
+  for (let i = 0; i < nuevas.length; i++) { ultimo++; nuevas[i][0] = 'LOG-' + String(ultimo).padStart(5, '0'); }
+  const inicio = ultL + 1;
+  hL.getRange(inicio, 1, nuevas.length, 10).setValues(nuevas);
+  registrarCambio('Sistema', 'Mantenimiento', 'Tareas generadas', nuevas.length + ' tareas del periodo');
+}
+
+
+// ============================================================
+// FUNCIÓN 3: enviarResumenDiario
+// ============================================================
+
+function enviarResumenDiario() {
+  const equipo = getEquipoActivo();
+  const urlApp = getParametro('URL de la app') || '';
+  const fechaHoy = formatFecha(new Date());
+  const leer = (h, cols) => { const u = h.getLastRow(); return u >= 2 ? h.getRange(2, 1, u - 1, cols).getValues() : []; };
+  const dCol = leer(getHoja(HOJAS.COLECCIONES), CC.TOTAL);
+  const dProd = leer(getHoja(HOJAS.PRODUCTOS), CP.TOTAL);
+  const dLog = leer(getHoja(HOJAS.LOG), 10);
+  const dBajas = leer(getHoja(HOJAS.BAJAS), BA.TOTAL);
+  const dOT = leer(getHoja(HOJAS.OTRAS_TAREAS), OT.TOTAL);
+  const dInc = leer(getHoja(HOJAS.INCIDENCIAS), IN.TOTAL);
+
+  for (const p of equipo) {
+    const colP = dCol.filter(f => f[CC.RESPONSABLE-1] === p.nombre && f[CC.ESTADO-1] !== 'Completado' && f[CC.ESTADO-1] !== '');
+    const prodP = dProd.filter(f => f[CP.RESPONSABLE-1] === p.nombre && f[CP.ESTADO-1] !== 'Completado' && f[CP.ESTADO-1] !== '');
+    const logP = dLog.filter(f => f[LM.RESPONSABLE-1] === p.nombre && f[LM.ESTADO-1] !== 'Completada' && f[LM.ESTADO-1] !== '');
+    const bajasP = dBajas.filter(f => f[BA.RESPONSABLE-1] === p.nombre && f[BA.ESTADO-1] === 'Pendiente');
+    const otP = dOT.filter(f => f[OT.RESPONSABLE-1] === p.nombre && f[OT.ESTADO-1] !== 'Completada' && f[OT.ESTADO-1] !== '');
+    const incP = dInc.filter(f => f[IN.RESPONSABLE-1] === p.nombre && f[IN.ESTADO-1] !== 'Resuelta' && f[IN.ESTADO-1] !== '');
+    const total = colP.length + prodP.length + logP.length + bajasP.length + otP.length + incP.length;
+    if (total === 0) continue;
+
+    let html = '<div style="font-family:Arial;max-width:700px;margin:0 auto;"><h2 style="color:#1F2937;border-bottom:2px solid #C40731;padding-bottom:8px;">📋 Tus pendientes — ' + fechaHoy + '</h2><p>Hola ' + p.nombre + ', tienes <b>' + total + '</b> pendiente' + (total > 1 ? 's' : '') + ':</p>';
+    const tabla = (titulo, emoji, headers, rows) => {
+      if (!rows.length) return '';
+      let t = '<h3 style="color:#C40731;">' + emoji + ' ' + titulo + ' (' + rows.length + ')</h3><table style="border-collapse:collapse;width:100%;font-size:13px;"><tr style="background:#1F2937;color:white;">';
+      for (const h of headers) t += '<th style="padding:8px;text-align:left;">' + h + '</th>';
+      t += '</tr>';
+      for (const r of rows) { t += '<tr style="border-bottom:1px solid #E5E7EB;">'; for (const c of r) t += '<td style="padding:8px;">' + c + '</td>'; t += '</tr>'; }
+      return t + '</table>';
+    };
+    html += tabla('Colecciones', '📂', ['Fabricante','Colección','Estado','Días'], colP.map(f => [f[CC.FABRICANTE-1], f[CC.COLECCION-1]||'—', f[CC.ESTADO-1], calcularDias(f[CC.F_ULT-1])]));
+    html += tabla('Productos', '📦', ['Fabricante','Producto','Estado','Días'], prodP.map(f => [f[CP.FABRICANTE-1], f[CP.PRODUCTO-1], f[CP.ESTADO-1], calcularDias(f[CP.F_ULT-1])]));
+    html += tabla('Mantenimiento', '🔧', ['Tarea','Categoría'], logP.map(f => [f[LM.NOMBRE-1], f[LM.CATEGORIA-1]]));
+    html += tabla('Bajas', '🗑️', ['Referencia','Motivo'], bajasP.map(f => [f[BA.REFERENCIA-1], f[BA.MOTIVO-1]]));
+    html += tabla('Otras tareas', '📝', ['Tarea','Prioridad'], otP.map(f => [f[OT.TAREA-1], f[OT.PRIORIDAD-1]||'—']));
+    html += tabla('Incidencias', '🚨', ['Incidencia','Prioridad'], incP.map(f => [f[IN.INCIDENCIA-1], f[IN.PRIORIDAD-1]||'—']));
+    html += '<p style="margin-top:24px;"><a href="' + urlApp + '" style="background:#C40731;color:white;padding:10px 20px;text-decoration:none;border-radius:6px;">Abrir app</a></p></div>';
+    enviarEmail(p.email, '📋 Ferrolan — ' + total + ' pendiente' + (total > 1 ? 's' : '') + ' (' + fechaHoy + ')', html);
+  }
+}
+
+
+// ============================================================
+// FUNCIÓN 4: enviarAvisoEstancados
+// ============================================================
+
+function enviarAvisoEstancados() {
+  const diasLim = getParametro('Días sin actualizar para aviso') || 3;
+  const urlApp = getParametro('URL de la app') || '';
+  const leer = (h, cols) => { const u = h.getLastRow(); return u >= 2 ? h.getRange(2, 1, u - 1, cols).getValues() : []; };
+  const dCol = leer(getHoja(HOJAS.COLECCIONES), CC.TOTAL);
+  const dProd = leer(getHoja(HOJAS.PRODUCTOS), CP.TOTAL);
+
+  const avisos = {};
+  const add = (email, nombre, item) => { if (!email) return; if (!avisos[email]) avisos[email] = { nombre, items: [] }; avisos[email].items.push(item); };
+
+  for (const c of dCol) { const dias = calcularDias(c[CC.F_ULT-1]); if (dias > diasLim && c[CC.ESTADO-1] !== 'Completado' && c[CC.ESTADO-1] !== '' && c[CC.RESPONSABLE-1]) add(getEmailByNombre(c[CC.RESPONSABLE-1]), c[CC.RESPONSABLE-1], { tipo:'📂 Colección', nombre: c[CC.FABRICANTE-1] + ' — ' + (c[CC.COLECCION-1]||''), dias: dias }); }
+  for (const p of dProd) { const dias = calcularDias(p[CP.F_ULT-1]); if (dias > diasLim && p[CP.ESTADO-1] !== 'Completado' && p[CP.ESTADO-1] !== '' && p[CP.RESPONSABLE-1]) add(getEmailByNombre(p[CP.RESPONSABLE-1]), p[CP.RESPONSABLE-1], { tipo:'📦 Producto', nombre: p[CP.FABRICANTE-1] + ' — ' + p[CP.PRODUCTO-1], dias: dias }); }
+
+  for (const [email, d] of Object.entries(avisos)) {
+    const n = d.items.length;
+    let html = '<div style="font-family:Arial;max-width:700px;"><h2 style="color:#C62828;">⚠️ ' + n + ' estancado' + (n>1?'s':'') + '</h2><p>' + d.nombre + ', lo siguiente lleva más de ' + diasLim + ' días:</p><table style="border-collapse:collapse;width:100%;font-size:13px;"><tr style="background:#C62828;color:white;"><th style="padding:8px;">Tipo</th><th style="padding:8px;">Nombre</th><th style="padding:8px;text-align:center;">Días</th></tr>';
+    for (const i of d.items) html += '<tr style="border-bottom:1px solid #E5E7EB;"><td style="padding:8px;">' + i.tipo + '</td><td style="padding:8px;">' + i.nombre + '</td><td style="padding:8px;text-align:center;color:#C62828;font-weight:bold;">' + i.dias + '</td></tr>';
+    html += '</table><p style="margin-top:24px;"><a href="' + urlApp + '" style="background:#C62828;color:white;padding:10px 20px;text-decoration:none;border-radius:6px;">Actualizar</a></p></div>';
+    enviarEmail(email, '⚠️ ' + n + ' elemento' + (n>1?'s':'') + ' estancado' + (n>1?'s':''), html);
+  }
+}
+
+
+// ============================================================
+// FUNCIÓN 5: enviarResumenSemanalGlobal
+// ============================================================
+
+function enviarResumenSemanalGlobal() {
+  const emailResp = getParametro('Email del responsable');
+  if (!emailResp) return;
+  const urlApp = getParametro('URL de la app') || '';
+  const equipo = getEquipoActivo();
+  const fechaHoy = formatFecha(new Date());
+  const leer = (h, cols) => { const u = h.getLastRow(); return u >= 2 ? h.getRange(2, 1, u - 1, cols).getValues().filter(f => f[0] !== '') : []; };
+  const dCol = leer(getHoja(HOJAS.COLECCIONES), CC.TOTAL);
+  const dProd = leer(getHoja(HOJAS.PRODUCTOS), CP.TOTAL);
+  const dLog = leer(getHoja(HOJAS.LOG), 10);
+  const dBajas = leer(getHoja(HOJAS.BAJAS), BA.TOTAL);
+  const dOT = leer(getHoja(HOJAS.OTRAS_TAREAS), OT.TOTAL);
+  const dInc = leer(getHoja(HOJAS.INCIDENCIAS), IN.TOTAL);
+  const colores = {'Pendiente':'#FFCDD2','Codificado ERP':'#FFE0B2','Pendiente documentación':'#FFF9C4','Subido web':'#BBDEFB','Completado':'#C8E6C9'};
+
+  const pipelineTable = (titulo, datos, estCol) => {
+    const total = datos.length;
+    let t = '<h3 style="color:#C40731;">' + titulo + ' (' + total + ')</h3><table style="border-collapse:collapse;width:100%;font-size:13px;"><tr style="background:#1F2937;color:white;"><th style="padding:8px;">Estado</th><th style="padding:8px;text-align:center;">Nº</th><th style="padding:8px;text-align:center;">%</th></tr>';
+    for (const e of ESTADOS_COD) { const n = datos.filter(f => f[estCol-1] === e).length; t += '<tr style="background:' + colores[e] + ';"><td style="padding:8px;border:1px solid #D1D5DB;">' + e + '</td><td style="padding:8px;text-align:center;border:1px solid #D1D5DB;">' + n + '</td><td style="padding:8px;text-align:center;border:1px solid #D1D5DB;">' + (total>0?Math.round(n/total*100):0) + '%</td></tr>'; }
+    return t + '</table>';
+  };
+
+  const bajasP = dBajas.filter(f => f[BA.ESTADO-1] === 'Pendiente').length;
+  const otP = dOT.filter(f => f[OT.ESTADO-1] !== 'Completada').length;
+  const incA = dInc.filter(f => f[IN.ESTADO-1] !== 'Resuelta').length;
+  const logComp = dLog.filter(f => f[LM.ESTADO-1] === 'Completada').length;
+  const pctMant = dLog.length > 0 ? Math.round(logComp / dLog.length * 100) : 0;
+
+  let html = '<div style="font-family:Arial;max-width:750px;margin:0 auto;"><h2 style="color:#1F2937;border-bottom:2px solid #C40731;padding-bottom:8px;">📊 Resumen semanal — ' + fechaHoy + '</h2>';
+  html += pipelineTable('📂 Colecciones', dCol, CC.ESTADO);
+  html += pipelineTable('📦 Productos', dProd, CP.ESTADO);
+  html += '<h3 style="color:#C40731;">🔧 Mantenimiento — ' + pctMant + '%</h3><p>' + logComp + ' de ' + dLog.length + ' completadas.</p>';
+  html += '<table style="border-collapse:collapse;font-size:13px;"><tr><td style="padding:6px 12px;">🗑️ Bajas pendientes</td><td style="padding:6px 12px;font-weight:bold;">' + bajasP + '</td></tr><tr><td style="padding:6px 12px;">📝 Otras tareas</td><td style="padding:6px 12px;font-weight:bold;">' + otP + '</td></tr><tr><td style="padding:6px 12px;">🚨 Incidencias</td><td style="padding:6px 12px;font-weight:bold;">' + incA + '</td></tr></table>';
+  html += '<h3 style="color:#C40731;">👥 Equipo</h3><table style="border-collapse:collapse;width:100%;font-size:13px;"><tr style="background:#1F2937;color:white;"><th style="padding:8px;">Persona</th><th style="padding:8px;text-align:center;">Col.</th><th style="padding:8px;text-align:center;">Prod.</th><th style="padding:8px;text-align:center;">Tareas</th><th style="padding:8px;text-align:center;">%</th></tr>';
+  for (const p of equipo) {
+    const cT=dCol.filter(f=>f[CC.RESPONSABLE-1]===p.nombre).length, cC=dCol.filter(f=>f[CC.RESPONSABLE-1]===p.nombre&&f[CC.ESTADO-1]==='Completado').length;
+    const pT=dProd.filter(f=>f[CP.RESPONSABLE-1]===p.nombre).length, pC=dProd.filter(f=>f[CP.RESPONSABLE-1]===p.nombre&&f[CP.ESTADO-1]==='Completado').length;
+    const tC=dLog.filter(f=>f[LM.RESPONSABLE-1]===p.nombre&&f[LM.ESTADO-1]==='Completada').length, tP=dLog.filter(f=>f[LM.RESPONSABLE-1]===p.nombre&&f[LM.ESTADO-1]!=='Completada').length;
+    const tot=cT+pT+tC+tP, comp=cC+pC+tC, idx=tot>0?Math.round(comp/tot*100):100;
+    html += '<tr style="border-bottom:1px solid #E5E7EB;"><td style="padding:8px;">' + p.nombre + '</td><td style="padding:8px;text-align:center;">' + cC + '/' + cT + '</td><td style="padding:8px;text-align:center;">' + pC + '/' + pT + '</td><td style="padding:8px;text-align:center;">' + tC + '/' + (tC+tP) + '</td><td style="padding:8px;text-align:center;">' + (idx>=70?'🟢':idx>=40?'🟡':'🔴') + ' ' + idx + '%</td></tr>';
+  }
+  html += '</table><p style="margin-top:24px;"><a href="' + urlApp + '" style="background:#C40731;color:white;padding:10px 20px;text-decoration:none;border-radius:6px;">Abrir Gestión eCommerce</a></p></div>';
+  enviarEmail(emailResp, '📊 Ferrolan — Resumen semanal ' + fechaHoy, html);
+}
+
+
+// ============================================================
+// FUNCIÓN 6: archivarLogCompletado
+// ============================================================
+
+function archivarLogCompletado() {
+  const hL = getHoja(HOJAS.LOG), hA = getHoja(HOJAS.ARCHIVO);
+  const ult = hL.getLastRow();
+  if (ult < 2) { SpreadsheetApp.getActiveSpreadsheet().toast('Nada que archivar.','',5); return; }
+  const datos = hL.getRange(2, 1, ult - 1, 10).getValues();
+  const hoy = new Date();
+  const ini = new Date(hoy.getFullYear(), Math.floor(hoy.getMonth()/3)*3, 1);
+  const arch = [], cons = [];
+  for (const f of datos) { if (f[LM.ESTADO-1] === 'Completada' && f[LM.F_COMP-1] instanceof Date && f[LM.F_COMP-1] < ini) arch.push(f); else cons.push(f); }
+  if (!arch.length) { SpreadsheetApp.getActiveSpreadsheet().toast('Nada que archivar.','',5); return; }
+  const dest = Math.max(hA.getLastRow(), 1) + 1;
+  hA.getRange(dest, 1, arch.length, 10).setValues(arch);
+  hL.getRange(2, 1, ult - 1, 10).clearContent();
+  if (cons.length) hL.getRange(2, 1, cons.length, 10).setValues(cons);
+  registrarCambio(getUsuarioActual(), 'Archivo', 'Archivado', arch.length + ' registros');
+  SpreadsheetApp.getActiveSpreadsheet().toast('✅ ' + arch.length + ' archivados.', 'OK', 5);
+}
+
+
+// ============================================================
+// TRIGGERS + MENÚ
+// ============================================================
+
+function configurarTriggers() {
+  for (const t of ScriptApp.getProjectTriggers()) ScriptApp.deleteTrigger(t);
+  ScriptApp.newTrigger('onEditHandler').forSpreadsheet(SpreadsheetApp.getActive()).onEdit().create();
+  ScriptApp.newTrigger('generarTareasDelPeriodo').timeBased().everyDays(1).atHour(7).create();
+  ScriptApp.newTrigger('enviarResumenDiario').timeBased().everyDays(1).atHour(10).create();
+  ScriptApp.newTrigger('enviarAvisoEstancados').timeBased().everyDays(1).atHour(10).create();
+  ScriptApp.newTrigger('enviarResumenSemanalGlobal').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(10).create();
+  SpreadsheetApp.getActiveSpreadsheet().toast('✅ Triggers OK.', '', 5);
+}
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('🎯 Gestión eCommerce')
+    .addItem('📋 Generar tareas periodo', 'generarTareasDelPeriodo')
+    .addItem('📧 Resumen diario', 'enviarResumenDiario')
+    .addItem('⚠️ Avisos estancados', 'enviarAvisoEstancados')
+    .addItem('📊 Resumen semanal (Valeri)', 'enviarResumenSemanalGlobal')
+    .addSeparator()
+    .addItem('🗄️ Archivar log', 'archivarLogCompletado')
+    .addSeparator()
+    .addItem('⚙️ Configurar triggers', 'configurarTriggers')
+    .addToUi();
+}
+
+
+// ============================================================
+// API WEB APP — SIN FÓRMULAS, DÍAS CALCULADOS SERVER-SIDE
+// ============================================================
+
+function jsonResponse(data) {
+  return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function errorResponse(msg) { return jsonResponse({ error: msg }); }
+
+/**
+ * Lee hoja y devuelve objetos.
+ * diasDateCol = columna (1-indexed) de la fecha para calcular días.
+ * Colecciones: 9 (F.Últ), Productos: 7 (F.Últ), resto: null
+ */
+function sheetToObjects(sheetName, colMap, diasDateCol) {
+  const hoja = getHoja(sheetName);
+  if (!hoja) return [];
+  const lastRow = hoja.getLastRow();
+  if (lastRow < 2) return [];
+  const numCols = Math.max(...Object.values(colMap));
+  const data = hoja.getRange(2, 1, lastRow - 1, numCols).getValues();
+
+  return data.filter(row => row[0] !== '').map((row, idx) => {
+    const obj = { _fila: idx + 2 };
+    for (const [key, colIdx] of Object.entries(colMap)) {
+      let val = row[colIdx - 1];
+
+      if (key === 'dias' && diasDateCol) {
+        const fechaRef = row[diasDateCol - 1];
+        obj[key] = (fechaRef instanceof Date) ? calcularDias(fechaRef) : 0;
+        continue;
+      }
+
+      if (val instanceof Date) {
+        val = Utilities.formatDate(val, 'Europe/Madrid', 'yyyy-MM-dd');
+      }
+      obj[key] = val;
+    }
+    return obj;
+  });
+}
+
+const MAP_COLECCIONES = { id:1,fabricante:2,coleccion:3,idCol:4,tipo:5,responsable:6,estado:7,fAsig:8,fUlt:9,fLim:10,dias:11,prioridad:12,notas:13,comentarios:14 };
+const MAP_PRODUCTOS = { id:1,fabricante:2,producto:3,responsable:4,estado:5,fAsig:6,fUlt:7,fLim:8,dias:9,prioridad:10,notas:11,comentarios:12 };
+const MAP_BAJAS = { id:1,tipo:2,fabricante:3,referencia:4,motivo:5,solicitado:6,responsable:7,estado:8,fSolic:9,fEjec:10,notas:11 };
+const MAP_OTRAS_TAREAS = { id:1,tarea:2,desc:3,solicitado:4,responsable:5,estado:6,prioridad:7,fCreacion:8,fLimite:9,notas:10 };
+const MAP_INCIDENCIAS = { id:1,incidencia:2,desc:3,area:4,detectado:5,responsable:6,estado:7,prioridad:8,fDeteccion:9,fResolucion:10,notas:11 };
+const MAP_LOG = { idReg:1,idTarea:2,nombre:3,categoria:4,periodo:5,responsable:6,estado:7,fComp:8,dias:9,notas:10 };
+const MAP_MAESTRAS = { id:1,nombre:2,desc:3,categoria:4,periodicidad:5,responsable:6,activa:7,tiempo:8 };
+
+
+function doGet(e) {
+  try {
+    const action = e.parameter.action;
+    switch (action) {
+      case 'getConfig': {
+        const hoja = getHoja(HOJAS.CONFIG);
+        const equipo = hoja.getRange('A3:D50').getValues().filter(r => r[0] && r[3] === 'Sí').map(r => ({ nombre:r[0], email:r[1], rol:r[2] }));
+        const fabricantes = hoja.getRange('F3:G50').getValues().filter(r => r[1]).map(r => ({ codigo:r[0], nombre:r[1] }));
+        const tipos = hoja.getRange('I3:I20').getValues().flat().filter(Boolean);
+        const params = {}; hoja.getRange('K3:L8').getValues().forEach(r => { if (r[0]) params[r[0]] = r[1]; });
+        return jsonResponse({ equipo, fabricantes, tipos, params });
+      }
+      case 'getColecciones': return jsonResponse(sheetToObjects(HOJAS.COLECCIONES, MAP_COLECCIONES, 9));
+      case 'getProductos': return jsonResponse(sheetToObjects(HOJAS.PRODUCTOS, MAP_PRODUCTOS, 7));
+      case 'getBajas': return jsonResponse(sheetToObjects(HOJAS.BAJAS, MAP_BAJAS, null));
+      case 'getOtrasTareas': return jsonResponse(sheetToObjects(HOJAS.OTRAS_TAREAS, MAP_OTRAS_TAREAS, null));
+      case 'getIncidencias': return jsonResponse(sheetToObjects(HOJAS.INCIDENCIAS, MAP_INCIDENCIAS, null));
+      case 'getLogMantenimiento': return jsonResponse(sheetToObjects(HOJAS.LOG, MAP_LOG, null));
+      case 'getTareasMaestras': return jsonResponse(sheetToObjects(HOJAS.MAESTRAS, MAP_MAESTRAS, null));
+      case 'getChangelog': {
+        const hoja = getHoja(HOJAS.CHANGELOG); if (!hoja) return jsonResponse([]);
+        const lastRow = hoja.getLastRow(); if (lastRow < 2) return jsonResponse([]);
+        const startRow = Math.max(2, lastRow - 99);
+        return jsonResponse(hoja.getRange(startRow, 1, lastRow - startRow + 1, 5).getValues().filter(r => r[0]).map(r => ({ fecha:r[0], quien:r[1], hoja:r[2], accion:r[3], detalle:r[4] })).reverse());
+      }
+      case 'getAll': {
+        const hC = getHoja(HOJAS.CONFIG);
+        const equipo = hC.getRange('A3:D50').getValues().filter(r => r[0] && r[3] === 'Sí').map(r => ({ nombre:r[0], email:r[1], rol:r[2] }));
+        const fabricantes = hC.getRange('F3:G50').getValues().filter(r => r[1]).map(r => ({ codigo:r[0], nombre:r[1] }));
+        const tipos = hC.getRange('I3:I20').getValues().flat().filter(Boolean);
+        const params = {}; hC.getRange('K3:L8').getValues().forEach(r => { if (r[0]) params[r[0]] = r[1]; });
+        return jsonResponse({
+          config: { equipo, fabricantes, tipos, params },
+          colecciones: sheetToObjects(HOJAS.COLECCIONES, MAP_COLECCIONES, 9),
+          productos: sheetToObjects(HOJAS.PRODUCTOS, MAP_PRODUCTOS, 7),
+          bajas: sheetToObjects(HOJAS.BAJAS, MAP_BAJAS, null),
+          otrasTareas: sheetToObjects(HOJAS.OTRAS_TAREAS, MAP_OTRAS_TAREAS, null),
+          incidencias: sheetToObjects(HOJAS.INCIDENCIAS, MAP_INCIDENCIAS, null),
+          logMantenimiento: sheetToObjects(HOJAS.LOG, MAP_LOG, null),
+          tareasMaestras: sheetToObjects(HOJAS.MAESTRAS, MAP_MAESTRAS, null),
+        });
+      }
+      case 'ps': {
+        var psResource = e.parameter.resource || '';
+        var psLimit = e.parameter.limit || '';
+        var psDisplay = e.parameter.display || 'full';
+        var psFilter = e.parameter.filter || '';
+        var PS_BASE = 'https://ferrolan.es/api/';
+        var PS_KEY = '6W35ZJ3GTDVEGCA6A4XG2VXQ6K7TLH6D';
+        var psParams = ['output_format=JSON'];
+        if (psDisplay) psParams.push('display=' + psDisplay);
+        if (psLimit) psParams.push('limit=' + psLimit);
+        if (psFilter) psParams.push(psFilter);
+        var psUrl = PS_BASE + psResource + '?' + psParams.join('&');
+        var psResp = UrlFetchApp.fetch(psUrl, {
+          headers: { 'Authorization': 'Basic ' + Utilities.base64Encode(PS_KEY + ':') },
+          muteHttpExceptions: true
+        });
+        return ContentService.createTextOutput(psResp.getContentText()).setMimeType(ContentService.MimeType.JSON);
+      }
+
+      default: return errorResponse('Acción GET no reconocida: ' + action);
+    }
+  } catch (err) { return errorResponse('Error GET: ' + err.message); }
+}
+
+
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    const action = body.action;
+    const today = fechaLimpia();
+
+    switch (action) {
+      case 'addColeccion': {
+        const hoja = getHoja(HOJAS.COLECCIONES);
+        const lastRow = hoja.getLastRow();
+        let maxNum = 0;
+        if (lastRow >= 2) hoja.getRange(2,1,lastRow-1,1).getValues().flat().forEach(id => { const n = parseInt(String(id).replace('COL-','')); if (!isNaN(n)&&n>maxNum) maxNum=n; });
+        const newId = 'COL-' + String(maxNum+1).padStart(3,'0');
+        const d = body.data;
+        hoja.appendRow([newId, d.fabricante||'', d.coleccion||'', d.idCol||'', d.tipo||'', d.responsable||'', 'Pendiente', d.responsable?today:'', today, d.fLim||'', '', d.prioridad||'', d.notas||'', '']);
+        registrarCambio(d.usuario||'App', 'Cod. Colecciones', 'Nueva colección', newId + ': ' + (d.fabricante||'') + ' - ' + (d.coleccion||''));
+        return jsonResponse({ ok:true, id:newId, fila:hoja.getLastRow() });
+      }
+
+      case 'addProducto': {
+        const hoja = getHoja(HOJAS.PRODUCTOS);
+        const lastRow = hoja.getLastRow();
+        let maxNum = 0;
+        if (lastRow >= 2) hoja.getRange(2,1,lastRow-1,1).getValues().flat().forEach(id => { const n = parseInt(String(id).replace('ART-','')); if (!isNaN(n)&&n>maxNum) maxNum=n; });
+        const newId = 'ART-' + String(maxNum+1).padStart(3,'0');
+        const d = body.data;
+        hoja.appendRow([newId, d.fabricante||'', d.producto||'', d.responsable||'', 'Pendiente', d.responsable?today:'', today, d.fLim||'', '', d.prioridad||'', d.notas||'', '']);
+        registrarCambio(d.usuario||'App', 'Cod. Productos', 'Nuevo producto', newId + ': ' + (d.fabricante||'') + ' - ' + (d.producto||''));
+        return jsonResponse({ ok:true, id:newId, fila:hoja.getLastRow() });
+      }
+
+      case 'addProductosBulk': {
+        const hoja = getHoja(HOJAS.PRODUCTOS);
+        const lastRow = hoja.getLastRow();
+        let maxNum = 0;
+        if (lastRow >= 2) hoja.getRange(2,1,lastRow-1,1).getValues().flat().forEach(id => { const n = parseInt(String(id).replace('ART-','')); if (!isNaN(n)&&n>maxNum) maxNum=n; });
+        const items = body.data.items || [];
+        const rows = [], newIds = [];
+        for (const item of items) { maxNum++; const newId = 'ART-' + String(maxNum).padStart(3,'0'); newIds.push(newId); rows.push([newId, item.fabricante||'', item.producto||'', item.responsable||'', 'Pendiente', item.responsable?today:'', today, '', '', item.prioridad||'', '', '']); }
+        if (rows.length > 0) { hoja.getRange(lastRow + 1, 1, rows.length, 12).setValues(rows); registrarCambio(body.data.usuario||'App', 'Cod. Productos', 'Carga masiva', rows.length + ' productos de ' + (items[0]?.fabricante||'?')); }
+        return jsonResponse({ ok:true, count:rows.length, ids:newIds });
+      }
+
+      case 'addBaja': {
+        const hoja = getHoja(HOJAS.BAJAS);
+        const lastRow = hoja.getLastRow();
+        let maxNum = 0;
+        if (lastRow >= 2) hoja.getRange(2,1,lastRow-1,1).getValues().flat().forEach(id => { const n = parseInt(String(id).replace('BAJA-','')); if (!isNaN(n)&&n>maxNum) maxNum=n; });
+        const newId = 'BAJA-' + String(maxNum+1).padStart(3,'0');
+        const d = body.data;
+        hoja.appendRow([newId, d.tipo||'Producto', d.fabricante||'', d.referencia||'', d.motivo||'', d.solicitado||'', d.responsable||'', 'Pendiente', today, '', d.notas||'']);
+        registrarCambio(d.usuario||'App', 'Bajas', 'Nueva baja', newId + ': ' + (d.referencia||''));
+        return jsonResponse({ ok:true, id:newId });
+      }
+
+      case 'updateField': {
+        const sheet = body.sheet, fila = body.fila, field = body.field, value = body.value;
+        let hojaName, colMap;
+        if (sheet === 'colecciones') { hojaName = HOJAS.COLECCIONES; colMap = MAP_COLECCIONES; }
+        else if (sheet === 'productos') { hojaName = HOJAS.PRODUCTOS; colMap = MAP_PRODUCTOS; }
+        else if (sheet === 'bajas') { hojaName = HOJAS.BAJAS; colMap = MAP_BAJAS; }
+        else return errorResponse('Sheet no válido: ' + sheet);
+        const col = colMap[field]; if (!col) return errorResponse('Campo no válido: ' + field);
+        const hoja = getHoja(hojaName);
+        hoja.getRange(fila, col).setValue(value);
+        if (field === 'estado') {
+          if (sheet === 'colecciones') hoja.getRange(fila, CC.F_ULT).setValue(today);
+          if (sheet === 'productos') hoja.getRange(fila, CP.F_ULT).setValue(today);
+          if (sheet === 'bajas' && value === 'Ejecutada') hoja.getRange(fila, BA.F_EJEC).setValue(today);
+          registrarCambio(body.usuario||'App', hojaName, 'Estado cambiado', hoja.getRange(fila,1).getValue() + ': → ' + value);
+        }
+        if (field === 'responsable') registrarCambio(body.usuario||'App', hojaName, 'Responsable cambiado', hoja.getRange(fila,1).getValue() + ': → ' + value);
+        return jsonResponse({ ok:true });
+      }
+
+      case 'bulkUpdateEstado': {
+        const sheet = body.sheet, filas = body.filas, estado = body.estado;
+        let hojaName, colEstado, colFechaUlt;
+        if (sheet === 'colecciones') { hojaName = HOJAS.COLECCIONES; colEstado = CC.ESTADO; colFechaUlt = CC.F_ULT; }
+        else if (sheet === 'productos') { hojaName = HOJAS.PRODUCTOS; colEstado = CP.ESTADO; colFechaUlt = CP.F_ULT; }
+        else if (sheet === 'bajas') { hojaName = HOJAS.BAJAS; colEstado = BA.ESTADO; colFechaUlt = null; }
+        else return errorResponse('Sheet no válido');
+        const hoja = getHoja(hojaName);
+        for (const fila of filas) {
+          hoja.getRange(fila, colEstado).setValue(estado);
+          if (colFechaUlt) hoja.getRange(fila, colFechaUlt).setValue(today);
+          if (sheet === 'bajas' && estado === 'Ejecutada') hoja.getRange(fila, BA.F_EJEC).setValue(today);
+        }
+        registrarCambio(body.usuario||'App', hojaName, 'Cambio masivo', filas.length + ' items → ' + estado);
+        return jsonResponse({ ok:true, count:filas.length });
+      }
+
+      default: return errorResponse('Acción POST no reconocida: ' + action);
+    }
+  } catch (err) { return errorResponse('Error POST: ' + err.message); }
+}

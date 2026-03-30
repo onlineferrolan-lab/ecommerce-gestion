@@ -1,0 +1,137 @@
+import { useState, useMemo } from 'react';
+import { Search, Plus, X, Filter } from 'lucide-react';
+import { PrioBadge, Dias } from '../components/UI';
+import { SortHeader, useSort, EditSelect, EditText } from '../components/EditableTable';
+import { MultiFilter, ActiveFilters } from '../components/MultiFilter';
+import { BulkBar, BulkStateChange, RowCheck, HeaderCheck, useSelection, ExportButton } from '../components/BulkActions';
+
+const ESTADOS = ['Pendiente','Codificado ERP','Pendiente documentación','Subido web','Completado'];
+const PRIORIDADES = ['Alta','Media','Baja'];
+const EXPORT_COLS = [{header:'ID',key:'id'},{header:'Fabricante',key:'fabricante'},{header:'Colección',key:'coleccion'},{header:'Tipo',key:'tipo'},{header:'Responsable',key:'responsable'},{header:'Estado',key:'estado'},{header:'Días',key:'dias'},{header:'Prioridad',key:'prioridad'},{header:'Notas',key:'notas'},{header:'Comentarios',key:'comentarios'}];
+
+export default function Colecciones({ user, data, onAdd, onUpdate, onBulkUpdate, equipo, fabricantes, tipos }) {
+  const [q, setQ] = useState('');
+  const [fEst, setFEst] = useState([]);
+  const [fResp, setFResp] = useState([]);
+  const [fFab, setFFab] = useState([]);
+  const [fTipo, setFTipo] = useState([]);
+  const [fPrio, setFPrio] = useState([]);
+  const [showF, setShowF] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const { sort, onSort, sortFn } = useSort('id', 'desc');
+  const sel = useSelection();
+
+  const filtered = useMemo(() => {
+    let r = data.filter(c => {
+      if (fEst.length && !fEst.includes(c.estado)) return false;
+      if (fResp.length && !fResp.includes(c.responsable)) return false;
+      if (fFab.length && !fFab.includes(c.fabricante)) return false;
+      if (fTipo.length && !fTipo.includes(c.tipo)) return false;
+      if (fPrio.length && !fPrio.includes(c.prioridad)) return false;
+      if (q) { const s=q.toLowerCase(); return [c.fabricante,c.coleccion,c.id,c.notas,c.comentarios].some(x=>(x||'').toLowerCase().includes(s)); }
+      return true;
+    });
+    return sortFn(r);
+  }, [data, q, fEst, fResp, fFab, fTipo, fPrio, sort]);
+
+  const totalFilters = fEst.length + fResp.length + fFab.length + fTipo.length + fPrio.length;
+  const nombres = equipo.map(p=>p.nombre);
+  const fabNames = fabricantes.map(f=>f.nombre);
+  const clearAll = () => { setFEst([]); setFResp([]); setFFab([]); setFTipo([]); setFPrio([]); };
+  const handleEdit = (id, field, value) => { if (onUpdate) onUpdate('coleccion', id, field, value); };
+  const handleBulkState = (estado) => { if (onBulkUpdate) onBulkUpdate('coleccion', [...sel.selected], 'estado', estado); sel.deselectAll(); };
+  const allFiltered = filtered.map(c=>c.id);
+  const allSelected = filtered.length > 0 && filtered.every(c => sel.isSelected(c.id));
+  const someSelected = sel.count > 0;
+  const filterDefs = [
+    { key:'est', label:'Estado', values:fEst, onRemove:v=>setFEst(fEst.filter(x=>x!==v)) },
+    { key:'resp', label:'Responsable', values:fResp, onRemove:v=>setFResp(fResp.filter(x=>x!==v)) },
+    { key:'fab', label:'Fabricante', values:fFab, onRemove:v=>setFFab(fFab.filter(x=>x!==v)) },
+    { key:'tipo', label:'Tipo', values:fTipo, onRemove:v=>setFTipo(fTipo.filter(x=>x!==v)) },
+    { key:'prio', label:'Prioridad', values:fPrio, onRemove:v=>setFPrio(fPrio.filter(x=>x!==v)) },
+  ];
+
+  return (
+    <div className="space-y-4 fade-in">
+      <div className="flex items-center justify-between">
+        <h2 className="font-display text-lg font-bold text-dark-600">Colecciones <span className="text-dark-300 font-normal text-sm">{filtered.length}</span></h2>
+        <div className="flex gap-2">
+          <ExportButton data={filtered} columns={EXPORT_COLS} filename="colecciones" />
+          <button onClick={()=>setShowNew(true)} className="btn-red text-xs flex items-center gap-1.5"><Plus className="w-3.5 h-3.5"/>Nueva</button>
+        </div>
+      </div>
+      {showNew && <NewForm equipo={equipo} fabricantes={fabricantes} tipos={tipos} onAdd={c=>{onAdd('coleccion',c);setShowNew(false)}} onClose={()=>setShowNew(false)} />}
+      <div className="card p-3 space-y-3">
+        <div className="flex gap-2">
+          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-dark-300"/><input value={q} onChange={e=>setQ(e.target.value)} className="inp pl-9" placeholder="Buscar…"/></div>
+          <button onClick={()=>setShowF(!showF)} className={`btn-gray text-xs flex items-center gap-1.5 ${totalFilters?'ring-2 ring-ferro-200':''}`}><Filter className="w-3.5 h-3.5"/>Filtros{totalFilters>0&&<span className="bg-ferro-500 text-white text-[10px] rounded-full w-4 h-4 flex items-center justify-center">{totalFilters}</span>}</button>
+          <button onClick={()=>fResp.includes(user)?setFResp(fResp.filter(x=>x!==user)):setFResp([...fResp,user])} className={`btn-gray text-xs ${fResp.includes(user)?'ring-2 ring-ferro-200':''}`}>Mis colecciones</button>
+        </div>
+        {showF && <div className="flex flex-wrap gap-2 pt-2 border-t border-dark-100 fade-in">
+          <MultiFilter label="Estado" options={ESTADOS} selected={fEst} onChange={setFEst} />
+          <MultiFilter label="Responsable" options={nombres} selected={fResp} onChange={setFResp} />
+          <MultiFilter label="Fabricante" options={fabNames} selected={fFab} onChange={setFFab} />
+          <MultiFilter label="Tipo" options={tipos} selected={fTipo} onChange={setFTipo} />
+          <MultiFilter label="Prioridad" options={PRIORIDADES} selected={fPrio} onChange={setFPrio} />
+        </div>}
+        {totalFilters > 0 && <ActiveFilters filters={filterDefs} onClear={clearAll} />}
+      </div>
+      {someSelected && <BulkBar count={sel.count} total={filtered.length} allSelected={allSelected} onSelectAll={()=>sel.selectAll(allFiltered)} onDeselectAll={sel.deselectAll}><BulkStateChange options={ESTADOS} onApply={handleBulkState} /></BulkBar>}
+      <div className="card overflow-hidden"><div className="overflow-x-auto"><table className="w-full">
+        <thead><tr>
+          <HeaderCheck checked={allSelected} indeterminate={someSelected&&!allSelected} onChange={()=>allSelected?sel.deselectAll():sel.selectAll(allFiltered)} />
+          <SortHeader label="ID" field="id" sort={sort} onSort={onSort} />
+          <SortHeader label="Fabricante" field="fabricante" sort={sort} onSort={onSort} />
+          <SortHeader label="Colección" field="coleccion" sort={sort} onSort={onSort} />
+          <SortHeader label="Tipo" field="tipo" sort={sort} onSort={onSort} />
+          <SortHeader label="Responsable" field="responsable" sort={sort} onSort={onSort} />
+          <SortHeader label="Estado" field="estado" sort={sort} onSort={onSort} />
+          <SortHeader label="Días" field="dias" sort={sort} onSort={onSort} center />
+          <SortHeader label="Prioridad" field="prioridad" sort={sort} onSort={onSort} center />
+          <th className="th">Notas</th>
+          <th className="th">Comentarios</th>
+        </tr></thead>
+        <tbody>
+          {filtered.length===0 ? <tr><td colSpan={11} className="td text-center text-dark-300 py-8">Sin colecciones</td></tr> :
+            filtered.map(c => (
+              <tr key={c.id} className={`hover:bg-dark-50/50 ${sel.isSelected(c.id)?'bg-ferro-50/40':''}`}>
+                <td className="td text-center"><RowCheck checked={sel.isSelected(c.id)} onChange={()=>sel.toggle(c.id)} /></td>
+                <td className="td font-mono text-[11px] text-dark-400">{c.id}</td>
+                <td className="td font-medium text-sm">{c.fabricante}</td>
+                <td className="td text-dark-500 text-sm">{c.coleccion||'—'}</td>
+                <td className="td text-dark-500 text-xs">{c.tipo||'—'}</td>
+                <td className="td text-sm"><EditSelect value={c.responsable} options={['', ...nombres]} onChange={v=>handleEdit(c.id,'responsable',v)} /></td>
+                <td className="td"><EditSelect value={c.estado} options={ESTADOS} onChange={v=>handleEdit(c.id,'estado',v)} /></td>
+                <td className="td text-center"><Dias v={c.dias}/></td>
+                <td className="td text-center"><PrioBadge v={c.prioridad}/></td>
+                <td className="td text-xs"><EditText value={c.notas} onChange={v=>handleEdit(c.id,'notas',v)} placeholder="Añadir nota…" /></td>
+                <td className="td text-xs"><EditText value={c.comentarios} onChange={v=>handleEdit(c.id,'comentarios',v)} placeholder="Añadir…" /></td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table></div></div>
+    </div>
+  );
+}
+
+function NewForm({ equipo, fabricantes, tipos, onAdd, onClose }) {
+  const [f, setF] = useState({fabricante:'',coleccion:'',tipo:'',responsable:'',prioridad:'',notas:''});
+  const u = (k,v) => setF(p=>({...p,[k]:v}));
+  return (
+    <div className="card p-4 border-ferro-200 bg-ferro-50/30 fade-in space-y-3">
+      <div className="flex justify-between"><h3 className="font-display font-semibold text-sm">Nueva colección</h3><button onClick={onClose}><X className="w-4 h-4 text-dark-400"/></button></div>
+      <div className="grid sm:grid-cols-3 gap-3">
+        <div><label className="text-xs text-dark-400 mb-1 block">Fabricante *</label><select value={f.fabricante} onChange={e=>u('fabricante',e.target.value)} className="sel text-xs"><option value="">Seleccionar…</option>{fabricantes.map(x=><option key={x.nombre}>{x.nombre}</option>)}</select></div>
+        <div><label className="text-xs text-dark-400 mb-1 block">Colección</label><input value={f.coleccion} onChange={e=>u('coleccion',e.target.value)} className="inp text-xs"/></div>
+        <div><label className="text-xs text-dark-400 mb-1 block">Tipo</label><select value={f.tipo} onChange={e=>u('tipo',e.target.value)} className="sel text-xs"><option value="">—</option>{tipos.map(t=><option key={t}>{t}</option>)}</select></div>
+      </div>
+      <div className="grid sm:grid-cols-3 gap-3">
+        <div><label className="text-xs text-dark-400 mb-1 block">Responsable</label><select value={f.responsable} onChange={e=>u('responsable',e.target.value)} className="sel text-xs"><option value="">Sin asignar</option>{equipo.map(p=><option key={p.nombre}>{p.nombre}</option>)}</select></div>
+        <div><label className="text-xs text-dark-400 mb-1 block">Prioridad</label><select value={f.prioridad} onChange={e=>u('prioridad',e.target.value)} className="sel text-xs"><option value="">—</option><option>Alta</option><option>Media</option><option>Baja</option></select></div>
+        <div><label className="text-xs text-dark-400 mb-1 block">Notas</label><input value={f.notas} onChange={e=>u('notas',e.target.value)} className="inp text-xs"/></div>
+      </div>
+      <div className="flex gap-2"><button onClick={onClose} className="btn-gray text-xs">Cancelar</button><button onClick={()=>onAdd(f)} disabled={!f.fabricante} className="btn-red text-xs">Crear</button></div>
+    </div>
+  );
+}
