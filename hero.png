@@ -1,0 +1,56 @@
+import { useState } from 'react';
+import { Lock, User } from 'lucide-react';
+import { EQUIPO } from '../api/demoData';
+
+const KEY = 'ferro_user';
+export const getUser = () => sessionStorage.getItem(KEY);
+export const clearUser = () => sessionStorage.removeItem(KEY);
+
+export default function Login({ onSuccess }) {
+  const [nombre, setNombre] = useState('');
+  const [pass, setPass] = useState('');
+  const [error, setError] = useState('');
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!nombre) { setError('Selecciona tu nombre'); return; }
+    if (pass !== (window.__FERROLAN__?.PASSWORD || 'ferrolan26')) { setError('Contraseña incorrecta'); return; }
+    sessionStorage.setItem(KEY, nombre);
+    onSuccess(nombre);
+  };
+
+  return (
+    <div className="min-h-screen bg-dark-800 flex items-center justify-center p-4">
+      <div className="absolute inset-0 opacity-[0.03]" style={{backgroundImage:'radial-gradient(circle at 1px 1px, white 1px, transparent 0)', backgroundSize:'32px 32px'}} />
+      <div className="relative w-full max-w-sm fade-in">
+        <div className="text-center mb-8">
+          <img src="https://ferrolan.es/img/logo-1723793991.jpg" alt="Ferrolan" className="h-12 mx-auto mb-4 rounded" />
+          <h1 className="font-display text-lg font-semibold text-white">Gestión eCommerce</h1>
+          <p className="text-dark-400 text-sm">Ferrolan</p>
+        </div>
+        <form onSubmit={handleSubmit} className="card p-6 space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-dark-400 mb-1">Quién eres</label>
+            <div className="relative">
+              <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-dark-300" />
+              <select value={nombre} onChange={e=>{setNombre(e.target.value);setError('')}} className="sel pl-10">
+                <option value="">Selecciona tu nombre…</option>
+                {EQUIPO.map(p=><option key={p.nombre} value={p.nombre}>{p.nombre}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-dark-400 mb-1">Contraseña</label>
+            <div className="relative">
+              <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-dark-300" />
+              <input type="password" value={pass} onChange={e=>{setPass(e.target.value);setError('')}} className="inp pl-10" placeholder="••••••••" />
+            </div>
+          </div>
+          {error && <p className="text-ferro-500 text-sm fade-in">{error}</p>}
+          <button type="submit" className="btn-red w-full">Entrar</button>
+        </form>
+        <p className="text-center text-dark-500 text-xs mt-6">Ferrolan · Uso interno</p>
+      </div>
+    </div>
+  );
+}

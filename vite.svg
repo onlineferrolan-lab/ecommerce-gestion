@@ -1,0 +1,77 @@
+import { useState } from 'react';
+import { CheckSquare, Square, Download, ArrowRightLeft, X } from 'lucide-react';
+import * as XLSX from 'xlsx';
+
+export function BulkBar({ count, total, onSelectAll, onDeselectAll, allSelected, children }) {
+  if (count === 0) return null;
+  return (
+    <div className="card px-4 py-2.5 flex items-center gap-3 border-ferro-200 bg-ferro-50/40 fade-in">
+      <button onClick={allSelected ? onDeselectAll : onSelectAll} className="text-dark-400 hover:text-dark-600">
+        {allSelected ? <CheckSquare className="w-4 h-4 text-ferro-500" /> : <Square className="w-4 h-4" />}
+      </button>
+      <span className="text-xs font-medium text-ferro-600">{count} de {total} seleccionados</span>
+      <div className="flex gap-2 ml-auto items-center">
+        {children}
+        <button onClick={onDeselectAll} className="btn-ghost text-xs flex items-center gap-1"><X className="w-3 h-3" />Cancelar</button>
+      </div>
+    </div>
+  );
+}
+
+export function BulkStateChange({ options, onApply }) {
+  const [val, setVal] = useState('');
+  return (
+    <div className="flex items-center gap-1.5">
+      <ArrowRightLeft className="w-3.5 h-3.5 text-ferro-500" />
+      <select value={val} onChange={e => setVal(e.target.value)} className="sel py-1 text-xs w-auto min-w-[140px]">
+        <option value="">Cambiar estado a…</option>
+        {options.map(o => <option key={o} value={o}>{o}</option>)}
+      </select>
+      <button onClick={() => { if (val) { onApply(val); setVal(''); } }} disabled={!val} className="btn-red text-xs py-1 px-3">Aplicar</button>
+    </div>
+  );
+}
+
+export function RowCheck({ checked, onChange }) {
+  return (
+    <button onClick={onChange} className="flex items-center justify-center w-5 h-5">
+      {checked ? <CheckSquare className="w-4 h-4 text-ferro-500" /> : <Square className="w-4 h-4 text-dark-300 hover:text-dark-400" />}
+    </button>
+  );
+}
+
+export function HeaderCheck({ checked, indeterminate, onChange }) {
+  return (
+    <th className="th w-[40px] text-center">
+      <button onClick={onChange} className="flex items-center justify-center mx-auto">
+        {checked ? <CheckSquare className="w-4 h-4 text-ferro-500" /> : indeterminate ? <div className="w-4 h-4 border-2 border-ferro-500 rounded flex items-center justify-center"><div className="w-2 h-0.5 bg-ferro-500" /></div> : <Square className="w-4 h-4 text-dark-300" />}
+      </button>
+    </th>
+  );
+}
+
+export function useSelection() {
+  const [selected, setSelected] = useState(new Set());
+  const toggle = (id) => setSelected(prev => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; });
+  const selectAll = (ids) => setSelected(new Set(ids));
+  const deselectAll = () => setSelected(new Set());
+  const isSelected = (id) => selected.has(id);
+  return { selected, toggle, selectAll, deselectAll, isSelected, count: selected.size };
+}
+
+export function exportToExcel(data, columns, filename) {
+  const rows = data.map(item => columns.reduce((row, col) => { row[col.header] = item[col.key] ?? ''; return row; }, {}));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = columns.map(col => ({ wch: Math.max(col.header.length, ...rows.map(r => String(r[col.header] || '').length)) + 2 }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Datos');
+  XLSX.writeFile(wb, `${filename}_${new Date().toISOString().slice(0,10)}.xlsx`);
+}
+
+export function ExportButton({ data, columns, filename }) {
+  return (
+    <button onClick={() => exportToExcel(data, columns, filename)} className="btn-gray text-xs flex items-center gap-1.5" title="Exportar a Excel">
+      <Download className="w-3.5 h-3.5" />Excel
+    </button>
+  );
+}

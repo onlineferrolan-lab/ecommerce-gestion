@@ -1,0 +1,35 @@
+import { useState, useMemo } from 'react';
+import { Search } from 'lucide-react';
+import { EstadoBadge, PrioBadge, DataTable } from '../components/UI';
+
+export default function OtrasTareas({ user, data }) {
+  const [q, setQ] = useState('');
+  const [fResp, setFResp] = useState('');
+  const filtered = useMemo(() => data.filter(t => {
+    if (fResp && t.responsable !== fResp) return false;
+    if (q) return (t.tarea||'').toLowerCase().includes(q.toLowerCase());
+    return true;
+  }), [data, q, fResp]);
+
+  return (
+    <div className="space-y-4 fade-in">
+      <h2 className="font-display text-lg font-bold text-dark-600">Otras Tareas <span className="text-dark-300 font-normal text-sm">{filtered.length}</span></h2>
+      <div className="card p-3 flex gap-2">
+        <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-dark-300"/><input value={q} onChange={e=>setQ(e.target.value)} className="inp pl-9 text-xs" placeholder="Buscar…"/></div>
+        <button onClick={()=>setFResp(fResp===user?'':user)} className={`btn-gray text-xs ${fResp===user?'ring-2 ring-ferro-200':''}`}>Mis tareas</button>
+      </div>
+      <DataTable headers={[{label:'ID',w:'85px'},{label:'Tarea'},{label:'Solicitado'},{label:'Responsable'},{label:'Estado'},{label:'Prioridad',center:true},{label:'Notas'}]} empty="Sin tareas"
+        rows={filtered.map((t,i)=>(
+          <tr key={t.id||i} className="hover:bg-dark-50/50">
+            <td className="td font-mono text-[11px] text-dark-400">{t.id}</td>
+            <td className="td font-medium text-xs">{t.tarea}</td>
+            <td className="td text-xs">{t.solicitado}</td>
+            <td className="td text-xs">{t.responsable||<span className="text-dark-300 italic">Sin asignar</span>}</td>
+            <td className="td"><EstadoBadge v={t.estado}/></td>
+            <td className="td text-center"><PrioBadge v={t.prioridad}/></td>
+            <td className="td text-dark-400 text-xs max-w-[180px] truncate">{t.notas||'—'}</td>
+          </tr>
+        ))} />
+    </div>
+  );
+}
