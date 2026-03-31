@@ -1,84 +1,12 @@
-import { useState, useMemo } from 'react';
-import { CheckCircle2, Clock, AlertCircle, ChevronRight } from 'lucide-react';
-import { EstadoBadge, Dias, Progress, Empty } from '../components/UI';
-
-export default function Mantenimiento({ user, logMant, maestras }) {
-  const [periodo, setPeriodo] = useState('Todos');
-  const [fResp, setFResp] = useState('');
-  const [expanded, setExpanded] = useState(null);
-
-  const filtered = useMemo(() => logMant.filter(t => {
-    if (fResp && t.responsable !== fResp) return false;
-    return true;
-  }), [logMant, fResp]);
-
-  const comp = filtered.filter(t=>t.estado==='Completada').length;
-  const total = filtered.length;
-  const pct = total>0?Math.round(comp/total*100):0;
-
-  const icon = {Pendiente:<Clock className="w-4 h-4 text-red-400"/>, 'En curso':<AlertCircle className="w-4 h-4 text-amber-500"/>, Completada:<CheckCircle2 className="w-4 h-4 text-emerald-500"/>};
-  const next = {Pendiente:'En curso','En curso':'Completada'};
-
-  return (
-    <div className="space-y-4 fade-in">
-      <h2 className="font-display text-lg font-bold text-dark-600">Mantenimiento</h2>
-
-      <div className="card p-3">
-        <div className="flex items-center gap-3 mb-2">
-          <span className="text-sm text-dark-400">{comp}/{total} completadas</span>
-          <span className="font-semibold text-sm">{pct}%</span>
-          <button onClick={()=>setFResp(fResp===user?'':user)} className={`ml-auto btn-gray text-xs ${fResp===user?'ring-2 ring-ferro-200':''}`}>Mis tareas</button>
-          {fResp&&fResp!==user&&<button onClick={()=>setFResp('')} className="btn-ghost text-xs">Todos</button>}
-        </div>
-        <Progress v={comp} max={total} color="bg-emerald-500" />
-      </div>
-
-      <div className="space-y-1.5">
-        {filtered.length===0 ? <div className="card"><Empty msg="Sin tareas"/></div> :
-          filtered.map((t,i) => {
-            const isExp = expanded===(t.idReg||i);
-            const vencida = t.dias>3 && t.estado!=='Completada';
-            return (
-              <div key={t.idReg||i} className={`card ${vencida?'ring-1 ring-red-200':''}`}>
-                <div className="flex items-center gap-2.5 p-3 cursor-pointer" onClick={()=>setExpanded(isExp?null:(t.idReg||i))}>
-                  {icon[t.estado]}
-                  <div className="flex-1 min-w-0">
-                    <div className={`text-sm font-medium ${t.estado==='Completada'?'line-through text-dark-300':'text-dark-600'}`}>{t.nombre}</div>
-                    <div className="text-[11px] text-dark-400">{t.responsable} · {t.periodo} · {t.categoria}</div>
-                  </div>
-                  {t.estado!=='Completada'&&<Dias v={t.dias}/>}
-                  <EstadoBadge v={t.estado}/>
-                  <ChevronRight className={`w-3.5 h-3.5 text-dark-300 transition-transform ${isExp?'rotate-90':''}`}/>
-                </div>
-                {isExp && (
-                  <div className="px-3 pb-3 border-t border-dark-50 fade-in">
-                    <div className="flex gap-2 mt-2 items-end">
-                      <div className="flex-1"><label className="text-[11px] text-dark-400">Notas</label><textarea defaultValue={t.notas} className="inp text-xs" rows={2}/></div>
-                      {next[t.estado]&&<button className={`btn text-xs ${next[t.estado]==='Completada'?'bg-emerald-500 hover:bg-emerald-600 text-white':'bg-amber-400 hover:bg-amber-500 text-amber-900'}`}>
-                        {next[t.estado]==='En curso'?'▶ Iniciar':'✓ Completar'}
-                      </button>}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })
-        }
-      </div>
-
-      {maestras.length>0 && (
-        <details className="card">
-          <summary className="p-3 cursor-pointer text-sm font-display font-semibold text-dark-600">Tareas Maestras <span className="text-dark-300 font-normal">({maestras.filter(t=>t.activa==='Sí').length} activas)</span></summary>
-          <div className="overflow-x-auto border-t border-dark-100">
-            <table className="w-full"><thead><tr><th className="th">ID</th><th className="th">Nombre</th><th className="th">Cat.</th><th className="th">Period.</th><th className="th">Resp.</th><th className="th text-center">Min</th></tr></thead>
-            <tbody>{maestras.map((t,i)=><tr key={i} className={t.activa!=='Sí'?'opacity-30':'hover:bg-dark-50/50'}>
-              <td className="td font-mono text-[11px] text-dark-400">{t.id}</td><td className="td text-xs font-medium">{t.nombre}</td><td className="td text-xs">{t.categoria}</td>
-              <td className="td"><span className={`badge ${t.periodicidad==='Diaria'?'bg-blue-100 text-blue-700':t.periodicidad==='Semanal'?'bg-purple-100 text-purple-700':'bg-gray-100 text-gray-600'}`}>{t.periodicidad}</span></td>
-              <td className="td text-xs">{t.responsable}</td><td className="td text-center text-xs">{t.tiempo}</td>
-            </tr>)}</tbody></table>
-          </div>
-        </details>
-      )}
-    </div>
-  );
-}
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/jpeg" href="https://ferrolan.es/img/logo-1723793991.jpg" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gestión eCommerce — Ferrolan</title>
+  <script type="module" crossorigin src="/assets/index-DQVbLUnQ.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-DqWYg6kE.css">
+</head>
+<body><script src="/config.js"></script><div id="root"></div></body>
+</html>
